@@ -438,7 +438,7 @@ android_act(action="tap", x=<x>, y=<y>, via="rid=<按钮>", expect="rid=<落点 
 
 ### ⚠️ 先读卡：知识卡告诉你「有什么坑」
 
-`session.py start` 的返回里有 **`knowledge_hint`**（只给一次）：
+`session.py start` 的返回里有 **`knowledge_hint`**（按卡去重：每个被测包只给一次；没有专卡的包共用系统卡提示，也只给一次）：
 
 ```json
 "knowledge_hint": {
@@ -476,6 +476,7 @@ android_read_file(card="<包名>", section=["<小节1>", "<小节2>"])
 
 ```json
 "last_steps": {
+  "file": "assets/cases/<包名>/<用例md文件名>_steps.yaml",
   "start_from": "activity=<起点 Activity>",
   "step_count": "8",
   "truncated": false,
@@ -530,9 +531,11 @@ android_read_file(card="<包名>", section=["<小节1>", "<小节2>"])
 **已经记过的断言不要再记第二条。** 发现之前判错了，在 `summary` 里写一句
 「更正第 N 条 check 的结论」即可，**不要新增一条"更正断言"来重复占位**。
 
-> 根子在「一条预期含多件事」：用例写「进入某页，顶部有引导文案，且不操作也能保存」，
-> 这是一条预期、两件事。看清一次，但**要分两次 check 各勾一条** ——
-> 合成一条判 PASS 会把不符的那半藏起来。
+> 「一条预期含多件事」怎么办（用例写「进入某页，顶部有引导文案，且不操作也能保存」）：
+> 清单一条只有一个 id，同一 id 勾第二次会被工具拒（「第 N 条已经勾过了」），
+> 所以**对这一条预期整体判**：几件事一次看清，全部符合才 check PASS；
+> 任一不符就 check FAIL，并在 actual 里写明哪件符合、哪件不符 ——
+> 别只写符合的那半，把不符的那半藏起来。
 
 #### 什么时候才允许回头
 
@@ -580,20 +583,25 @@ android_act …
 > 就说明方向错了 —— 停下来查知识卡，别继续试。
 > 重复手势用 `repeat=N`；滚轮类控件**绝对不要用 `swipe`**（有惯性会过冲）。
 
-**`android_act` 的返回已经给了你两样东西**：
+**`android_act` 的返回已经给了你三样东西**：
 
-| 字段 | 用途 |
-|---|---|
-| `next` | **下一步能点什么**（精简可点清单，含坐标与文字） |
-| `activity` / `nodes` | 当前画面状态（断言用） |
+| 字段 | 用途                               |
+|---|----------------------------------|
+| `next` | **下一步能点什么**（精简可点清单，含坐标与文字）       |
+| `activity` / `nodes` | 当前画面状态（断言用）                      |
+| `toast` | 这一步操作后由 logcat 补采的 toast；`null` 只表示没抓到、**不等于没弹**（判 toast 先看截图 OCR） |
 
 > ⚠️ **说"某元素不存在"之前，先把 `texts` 看一遍** ——
 > `texts` 是本页**不可点**文字（默认就带，最多 20 条），`next`/`nodes` 只有可点控件。
 > `texts_more` 存在 = 还没给全，这时才加 `full=true` 拿全量 nodes；
 > 或 `android_read_file` 的 `grep` 搜 rid/文案。三者都没有再说"不存在"。
 
-> ⚠️ **验证类步骤看 `texts` + `activity` 就够**（默认返回就带），
+> ⚠️ **验证类步骤看 `texts` + `activity` + `toast` 就够**（默认返回就带），
 > **不需要为断言单独加 `full=true`** —— 只有要 bounds/rid 精确位置、或 `texts_more>0` 时才加。
+>
+> **判 toast 走三层**：① 先 `android_read` OCR 读本次 action 的 `evidence.png` 截图（截图抓到最准）→
+> ② 截图没抓到再看 `toast` 字段（logcat 补采）→ ③ 都没有就如实写「未捕捉到 toast」。
+> **`toast=null` 只表示工具没抓到，不等于没弹**，绝不能据此判 PASS。
 
 > ⚠️ **纯验证步也不要"做个小动作"来凑一次返回。**
 >
@@ -673,6 +681,37 @@ android_vision(image="<上一次 act/observe 返回的 evidence.png>",
 > 两者分工：坐标只用来**定位问题在哪里**，判定仍以画面语义（静置后的样子）为准 ——
 > **坐标和分辨率本身不能当证据**（换台设备就全变了，见上面那节）。
 
+### 精细系统手势（固定预设）：android_gesture
+
+android_gesture 专门执行精细的系统手势。细微的操作偏差可能触发不同的系统行为，因此由工具统一完成预设手势。
+**开发者负责实现和维护预设，工具负责执行；Agent 负责判断何时调用、选择 action，并核对结果**；对于已有预设，不让执行 Agent 临时设计手指运动轨迹。
+
+**何时选择：**
+
+- 用例明确要求通过真实触摸「底部上划唤起任务栏」「上划停留进入最近任务」「上划回桌面」或「底部左滑 / 右滑切换相邻应用」时，调用对应预设。不要用 android_act 的 swipe / multi_stage_swipe 自行拼接或微调这些手势。
+- 用例只要求回桌面或进入最近任务、没有要求真实上划时，优先用 android_act(action="home"/"recents") 的按键动作；通知栏、快捷设置等系统操作用 android_system 封装的系统命令。
+- 普通页面滑动、拖拽和通用连续轨迹继续用 android_act。
+- 对于尚未支持的精细系统手势，只能由执行 Agent 临时编排轨迹，不过开发者会在将来增加支持。
+
+当前提供以下五个预设：
+
+| 调用 | 动作含义 |
+|---|---|
+| android_gesture(action="show_taskbar") | 底部上划唤起任务栏 |
+| android_gesture(action="recents") | 底部上划停留，进入最近任务 |
+| android_gesture(action="home") | 底部上划回到桌面 |
+| android_gesture(action="switch_app_left") | 底部左滑切换相邻应用 |
+| android_gesture(action="switch_app_right") | 底部右滑切换相邻应用 |
+
+left / right 表示手指移动方向；实际切到哪个应用需结合本次截图和前台信息确认。没有可切换的相邻任务时，界面可能保持不变。
+预设动作只需选择 action，不能传入自定义轨迹参数。settle 仅控制动作完成后的稳定等待。
+show_taskbar / switch_app_left / switch_app_right 要求前台有应用；桌面、最近任务、系统面板或前台不明时工具拒绝执行。
+home / recents 允许从桌面发起。设备应处于亮屏且已启用手势导航；工具不检查亮屏状态，也不自动解锁或打开应用。
+
+一次调用完成手势和取证，返回全屏节点及 next，保留任务栏目标。
+ok=true 只代表手势与取证完成，applied=null 时必须看本次截图确认落点，不要因此重试，也不能仅凭 ok=true 判定应用已切换。
+注入失败或已执行后的取证失败也不自动重试；检查 execution_state 和已有证据。
+
 ### 通知栏 / 快捷设置 / 亮屏解锁：用 `android_system`，不要用 swipe 下拉
 
 **别用 `android_act` 的 swipe 去拉通知栏。** 手势要求起点贴着屏幕最顶端、速度有讲究、
@@ -702,8 +741,7 @@ android_system(action="rotate", to="landscape")   # 切横竖屏，返回切换�
 返回里带 `rotate.before` / `rotate.after`（`width` / `height` / `orientation`）和 `changed`，
 **判横竖屏就照这份实测，别按分辨率常量推** —— 同一台机横竖宽高是反过来的一对。
 
-> 多任务（最近任务）**不在 `system` 里**，它和 back/home 一样是 `android_act(action="recents")`
-> —— 发给当前 App 的动作归 act，动系统面板的归 system。
+> `进入最近任务列表`可通过 android_act(action="recents") 发送按键命令直接完成，或通过 android_gesture(action="recents") 执行真实上划手势来完成；按用例要求进行选择。
 
 `notifications` 还会顺手给出面板内容，**但这只是参考**：
 
@@ -754,13 +792,20 @@ android_system(action="rotate", to="landscape")   # 切横竖屏，返回切换�
 
 - **试了 2 次都没验证到，观察到了结果**（控件不存在 / 点了没反应 / 内容与预期不符）→ **FAIL**
   （验证行为发生了，结果是"不符"或"验不到"——这就是测试结果）
-- **根本没走到验证那一步**（前置造不出来 / 入口进不去 / 页面打不开 / 崩溃）
+- **根本没走到验证那一步**（前置造不出来 / 入口进不去 / 页面打不开）
   → **BLOCKED**（验证没发生，这条预期没有结果）
+- **例外：崩溃/ANR 一律 FAIL** —— 无论崩的是哪个包（含无关包），本条用例结论是 FAIL 不是 BLOCKED（详见「Session 判定规则」）
 
 一句话：**验证过但没通过 = FAIL；连验证的机会都没有 = BLOCKED。**（完整口径见下面「Session 判定规则」节，两处不一致以那节为准。）
 
 ```powershell
 # 卡住时这么做（status 按上面三行选；bash 跑，唯一允许用 bash 的就是 session.py）
+# 有清单的用例：用 check 勾掉这一条 —— 证据自动绑当帧，不用传 event-id
+& "<toolkit>\.venv\Scripts\python.exe" "<toolkit>\tools\session.py" check `
+  --status FAIL --expect-id <N> `
+  --actual "无法验证：<卡在哪>；已尝试 2 次（<试过什么>）"
+
+# 无清单的自由文本会话才用 finding，要自带证据事件 id
 & "<toolkit>\.venv\Scripts\python.exe" "<toolkit>\tools\session.py" finding `
   --status FAIL --event-id <最后一次证据> `
   --expect "<这条预期>" --actual "无法验证：<卡在哪>；已尝试 2 次（<试过什么>）"
@@ -787,15 +832,24 @@ android_system(action="rotate", to="landscape")   # 切横竖屏，返回切换�
 | 情形 | 结论 |
 |---|---|
 | 全部预期都验到且符合 | **PASS** |
-| **验证发生了但没通过**：预期不符 / 预期验不到（试了 2 次、控件不存在、点了没反应） | **FAIL** |
-| **验证没发生**：预置条件造不出来 / 入口进不去 / 页面打不开 / 被测或关联包崩溃(ANR) / 用户手动终止 | **BLOCKED** |
+| **验证发生了但没通过**：预期不符 / 预期验不到（试了 2 次、控件不存在、点了没反应）；**会话中出现崩溃/ANR（任何包）** | **FAIL** |
+| **验证没发生**：预置条件造不出来 / 入口进不去 / 页面打不开 / 用户手动终止 | **BLOCKED** |
 | 工具层/环境异常导致会话未完成执行（断连等） | **ERROR** |
+
+**崩溃/ANR 一律 FAIL（用户规则：无论崩的是哪个包）**：
+- 被测/关联包崩溃 → 工具立即把会话置为**终态**（后续动作被硬拒，退出码 3），只剩一件事：
+  记 FAIL（有清单用 `check`，没有用 `finding`）并 `finish --status FAIL` 收尾
+- 无关包崩溃 → 不打断执行，可继续验完剩余预期，但 `finish` **硬拒 PASS** ——
+  崩溃说明这台设备/版本当时状态不可信，这一轮跑出来的「通过」不算数
+- summary 写明崩的包、类型（CRASH/ANR）并附 crash.log 证据路径；工具已自动取证，**不用你读栈**
+- 为什么不是 BLOCKED：BLOCKED 的语义是「没机会验证、没有结论」，会把真实质量信号稀释掉；
+  崩溃无论偶发必现都是问题，FAIL 让人复查比 BLOCKED 安全
 
 "部分符合"也是 FAIL —— 在 actual 里写清哪条符合、哪条不符即可。
 
 **分界线就一条：验证这一步到底发生没有。**
 - 发生了、结果不符或验不到 → **FAIL**（控件不存在、点了没反应都是观察结果，写清实际什么样）
-- 没发生（被预置、崩溃、进不去挡在门外）→ **BLOCKED**
+- 没发生（被预置、进不去挡在门外）→ **BLOCKED**；**崩溃/ANR 例外——无论哪个包崩，一律 FAIL**
 
 `finish` 会校验断言与证据的一致性，不符合就拒绝提交（会话保留，改完可以再提交）。
 **已提交的会话不能重复 finish。**
@@ -806,9 +860,10 @@ android_system(action="rotate", to="landscape")   # 切横竖屏，返回切换�
 > - 「PASS 必须用 check 一条一条勾」—— 有清单时 `finding`/`findings-batch` 不能写 PASS
 > - 「还有 N 条预期没勾，不能判 PASS」—— 真没验的用 BLOCKED 收尾并在 summary 写明
 > - 「没有对上用例清单」—— PASS 的 expect_id 不属于本用例的清单
-> - 「自上次勾选后没有新的截图或视图树」—— 两次 check 之间没有新的带证据事件，先做一步看一眼
+> - 「本会话检测到 N 个崩溃/ANR 事件——不能判 PASS」—— 崩溃无论哪个包一律 FAIL
+> - 「自上一次勾选之后没有产生新的截图/视图树 —— 不能连着打勾。」—— 两次 check 之间没有新的带证据事件，先做一步看一眼
 
-**冒烟 / 探针会话别用 `finish` 收尾，直接 `abandon`。** `finish` 写进去就是结论，
+**没带 `--diag` 开的冒烟 / 探针会话别用 `finish` 收尾，直接 `abandon`**（带了 `--diag` 的不在此列，照常 finish，见下节）。 `finish` 写进去就是结论，
 而 `abandon` **不覆盖已提交的结论**（`session.py` 会回你「会话 #N 已是结论态，
 abandon 不覆盖已写的结论」）—— 所以先 finish 再想作废，来不及了，通过率永久多一条
 假记录。跑完自检、装完机验证这类「不是用例」的会话，正确做法是趁它还是 `running`：
@@ -891,7 +946,8 @@ abandon 不覆盖已写的结论」）—— 所以先 finish 再想作废，来
 | 情况 | 不能判 | 应判 |
 |---|---|---|
 | 试了但没验到（入口找不到试了 2 次 / 步骤做了没看结果） | ❌ PASS | **FAIL**（如实写"预期X未验证到"） |
-| 根本没走到验证（预置造不出来 / 入口进不去 / 崩溃） | ❌ PASS | **BLOCKED** |
+| 根本没走到验证（预置造不出来 / 入口进不去） | ❌ PASS | **BLOCKED** |
+| 会话中出现崩溃/ANR（任何包，含无关包） | ❌ PASS、❌ BLOCKED | **FAIL**（summary 写明崩溃包与 crash.log 路径） |
 | 用例本身的步骤与实际界面不符（如描述的入口不存在） | ❌ 默默跳过 | **FAIL**，并在报告写明差异 |
 
 **"没验到"和"验到了且通过"是两回事** —— 前者一律不算通过。
